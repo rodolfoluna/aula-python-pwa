@@ -34,6 +34,14 @@ export function createSupabaseStore(env = process.env, { clientFactory = createC
       return data.user?.id;
     },
     profile,
+    async createSession(session) { result(await admin.from('aula_sessions').insert(session)); },
+    async getSession(tokenHash, now) {
+      return result(await admin.from('aula_sessions').select('email,remembered,profile:aula_profiles(*)')
+        .eq('token_hash', tokenHash).gt('expires_at', now).maybeSingle());
+    },
+    async deleteSession(tokenHash) { result(await admin.from('aula_sessions').delete().eq('token_hash', tokenHash)); },
+    async revokeSessions(userId) { result(await admin.from('aula_sessions').delete().eq('user_id', userId)); },
+    async pruneSessions(now) { result(await admin.from('aula_sessions').delete().lte('expires_at', now)); },
     async findStudent(control) { return result(await admin.from('aula_profiles').select('*').eq('control', control).maybeSingle()); },
     async listStudents(teacherId) { return result(await admin.from('aula_profiles').select('*').eq('teacher_id', teacherId).eq('role', 'student').order('name')); },
     async listGroups(teacherId) { return result(await admin.from('aula_groups').select('*').eq('teacher_id', teacherId).order('name')); },

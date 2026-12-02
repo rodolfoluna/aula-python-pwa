@@ -4,6 +4,8 @@ import { renderMarkdown } from '../dist/markdown.js';
 import { mountCodeEditor, withoutPythonComments } from './code-editor.js';
 import { mountInteractivePreview, previewChoices } from './interactive-preview.js';
 import { downloadProjectFiles, saveDownload, supportsWindowsExe, windowsExecutable } from './project-downloads.js';
+import { changedCharacters, comparisonRows } from './output-comparison.js';
+import { createEditorFocusMode } from './editor-focus-mode.js';
 
 export function createWorksheet(root, options) {
   const { activity, answer, role, onChange = () => {}, run = () => {}, notice = () => {} } = options;
@@ -11,9 +13,14 @@ export function createWorksheet(root, options) {
   let editors = [];
   const editorCache = new Map();
   const outputs = new Map(), outputViews = new Map();
-  const evaluations = new Map(), previews = new Map();
+  const evaluations = new Map(), previews = new Map(), comparisonChoices = new Map();
   let kernelBusy = false;
   let guideOpen = true;
+  const focusMode = createEditorFocusMode(root);
+  function showFocusNotice() {
+    const status = root.querySelector('.editor-focus-notice');
+    if (focusMode.active && status) status.textContent = document.getElementById('activities-notice')?.textContent || 'No se pudo ejecutar. Comprueba el estado de la consola.';
+  }
   const el = (tag, className, text) => { const element = document.createElement(tag); if (className) element.className = className; if (text !== undefined) element.textContent = text; return element; };
   function button(text, action, disabled = false, mutation = true) { const b = el('button', mutation ? 'worksheet-mutate' : 'worksheet-run', text); b.type = 'button'; b.disabled = disabled || (mutation && readonly); b.dataset.protectedDisabled = String(b.disabled); b.onclick = () => { if (!b.disabled) action(); }; return b; }
   function input(value, label, changed, multiline = false, locked = false) {
@@ -111,19 +118,19 @@ export function createWorksheet(root, options) {
       delete answer.exercises;
     }
   }
-  function evaluationPanel(exercise, work, guide) {
+  function evaluationPanel(exercise, work) {
     const panel = el('section', 'exercise-evaluation');
     if (teacher) {
       const label = el('label', 'inline-label'), enabled = el('input'); enabled.type = 'checkbox'; enabled.checked = !!exercise.evaluation; enabled.disabled = readonly;
       label.append(enabled, el('span', '', 'Habilitar autoevaluación')); panel.append(label);
       enabled.onchange = () => { if (enabled.checked) exercise.evaluation = { preview: true, cases: [{ title: 'Caso 1', inputs: [], expected: 'Resultado esperado', match: 'exact', absent: [] }] }; else delete exercise.evaluation; changed(); };
     }
-    if (!exercise.evaluation) { if (teacher) guide.append(panel); return; }
+    if (!exercise.evaluation) return teacher ? panel : null;
     const config = exercise.evaluation;
     panel.append(el('h3', '', 'Comprobar mi solución'), el('p', 'muted', 'Pruebas orientativas de entradas, salidas y contratos de funciones. No sustituyen la calificación del profesor ni la revisión de las estructuras utilizadas. Se ejecuta el archivo asociado al ejercicio; tus archivos no se modifican.'));
     if (teacher) {
       const settings = el('details', 'evaluation-settings'); settings.append(el('summary', '', 'Configurar pruebas y vista previa'));
-      const label = el('label', 'inline-label'), preview = el('input'); preview.type = 'checkbox'; preview.checked = config.preview; preview.disabled = readonly; preview.onchange = () => { config.preview = preview.checked; changed(); }; label.append(preview, el('span', '', 'Mostrar vista previa del funcionamiento esperado')); settings.append(label);
+      const label = el('label', 'inline-label'), preview = el('input'); preview.type = 'checkbox'; preview.checked = config.preview; preview.disabled = readonly; preview.onchange = () => { config.preview = preview.checked; changed(); }; label.append(preview, el('span', '', 'Mostrar demostración interactiva')); settings.append(label);
       settings.append(select(previewChoices, config.previewProgram || '', 'Simulación interactiva', value => { if (value) config.previewProgram = value; else delete config.previewProgram; changed(); }, readonly), el('p', 'muted', 'Las simulaciones se ejecutan en WebAssembly y quedan disponibles al preparar la app sin conexión. El código de referencia no se muestra ni se incluye en los archivos del alumno.'));
       settings.append(el('p', 'muted', 'Una entrada por línea, en el orden de input(). Las líneas vacías también cuentan. No se comparan los textos de las preguntas de input(). La salida esperada contiene solo lo que imprime el programa. No introduzcas código de solución.'));
       config.cases.forEach((test, index) => {
@@ -140,33 +147,126 @@ export function createWorksheet(root, options) {
     }
     const associated = exerciseFile(activity, exercise, exerciseIndex, work);
     const check = button('Autoevaluar ejercicio', () => {
-      let normalized; try { normalized = normalizeEvaluation(config); } catch (error) { notice(error.message, true); return; }
-      const batch = crypto.randomUUID(), state = { batch, file: associated, results: [], running: true };
+      let normalized; try { normalized = normalizeEvaluation(config); } catch (error) { notice(error.message, true); showFocusNotice(); return; }
+      const previous = evaluations.get(exercise.id);
+      const batch = crypto.randomUUID(), state = { batch, file: associated, cases: normalized.cases, results: [], running: true };
       evaluations.set(exercise.id, state);
       const accepted = run(normalized.cases.map((test, index) => ({ label: test.title, evaluation: { exerciseId: exercise.id, batch, index }, payload: { mode: 'files', files: clone(work.files), entry: associated, test } })));
-      if (accepted === false) { evaluations.delete(exercise.id); return; } paintEvaluation();
-    }, kernelBusy, false); check.dataset.evaluationRun = 'true'; panel.append(el('p', '', 'Archivo del ejercicio: ' + associated), check);
-    const state = evaluations.get(exercise.id);
-    if (state) {
-      const passed = state.results.filter(item => item?.passed).length;
-      panel.append(el('p', 'evaluation-status', `${passed}/${config.cases.length} pruebas correctas · ${state.file}${state.running ? ' · Evaluando…' : ''}`));
-      config.cases.forEach((test, index) => {
-        const result = state.results[index], detail = el('details', 'evaluation-result'); detail.append(el('summary', '', `${result ? result.passed ? '✓ Correcto' : '✗ Revisar' : state.running ? 'Pendiente' : 'Sin ejecutar'} · ${test.title}`));
-        if (result) { detail.append(el('p', '', result.message), el('h4', '', 'Tu salida'), el('pre', '', result.output || '(sin salida)')); if (result.error) detail.append(el('pre', 'stderr', result.error)); } panel.append(detail);
-      }); panel.append(el('p', 'muted', 'Resultados de la última prueba. Vuelve a evaluar después de cambiar el código.'));
-    }
-    if (config.preview) {
+      if (accepted === false) {
+        if (previous) evaluations.set(exercise.id, previous); else evaluations.delete(exercise.id);
+        paintEvaluation(exercise);
+        showFocusNotice();
+        return;
+      }
+      paintEvaluation(exercise);
+    }, false, false); check.disabled = kernelBusy; check.dataset.evaluationRun = 'true'; panel.append(el('p', '', 'Archivo del ejercicio: ' + associated), check);
+    const comparison = el('section', 'preview-examples evaluation-result');
+    const overview = el('p', 'evaluation-status'); overview.setAttribute('role', 'status');
+    comparison.append(el('h4', '', 'Ejemplos de prueba y resultados'), overview, el('div', 'evaluation-case'));
+    panel.append(comparison);
+    renderComparison(exercise, comparison);
+    if (config.preview && config.previewProgram) {
       const demo = el('details', 'solution-preview');
       const key = exercise.id + ':' + (config.previewProgram || ''), state = previews.get(key) || {};
       previews.set(key, state); demo.open = state.open === true; demo.ontoggle = () => { state.open = demo.open; };
-      demo.append(el('summary', '', config.previewProgram ? 'Vista previa interactiva: prueba con tus datos' : 'Vista previa: funcionamiento esperado'));
-      if (config.previewProgram) { const consoleRoot = el('div', 'interactive-preview'); demo.append(consoleRoot); mountInteractivePreview(consoleRoot, { state, request: options.preview, exerciseId: exercise.id, program: config.previewProgram }); }
-      const examples = el('details', 'preview-examples'); examples.append(el('summary', '', 'Ejemplos de prueba'), el('p', 'muted', 'Entradas y salidas de los casos preparados por el profesor, sin código de solución.'));
-      const view = el('div');
-      const show = index => { const test = config.cases[index]; view.replaceChildren(el('h4', '', 'Entradas del usuario'), el('pre', '', test.inputs.map((value, index) => `${index + 1}. > ${value}`).join('\n') || '(no se solicitan datos)'), el('h4', '', 'Salida esperada'), el('pre', '', test.expected || '(se comprueban retornos y estado; no se exige salida de consola)')); if (test.checks) view.append(el('h4', '', 'Datos, llamadas y resultados esperados de funciones'), el('pre', '', JSON.stringify(test.checks, null, 2)), el('p', 'muted', 'ref identifica una lista de los datos de prueba; expected es el retorno esperado; after es el estado posterior; silent exige no leer ni imprimir; unchanged exige conservar los datos. No es código de solución.')); };
-      examples.append(select(config.cases.map((test, index) => [String(index), test.title]), '0', 'Ejemplo de funcionamiento', value => show(Number(value))), view); show(0); demo.append(examples); panel.append(demo);
+      demo.append(el('summary', '', 'Vista previa interactiva: prueba con tus datos'));
+      const consoleRoot = el('div', 'interactive-preview'); demo.append(consoleRoot);
+      mountInteractivePreview(consoleRoot, { state, request: options.preview, exerciseId: exercise.id, program: config.previewProgram });
+      panel.append(demo);
     }
-    guide.append(panel);
+    return panel;
+  }
+  function renderComparison(exercise, panel) {
+    const state = evaluations.get(exercise.id), cases = state?.cases ?? exercise.evaluation.cases;
+    const choice = comparisonChoices.get(exercise.id) ?? { index: 0, highlight: false };
+    comparisonChoices.set(exercise.id, choice);
+    choice.index = Math.min(choice.index, cases.length - 1);
+    const status = index => {
+      const result = state?.results[index];
+      return result ? (result.passed ? 'Correcto' : 'Revisar') : (state?.running ? 'Pendiente' : 'Sin ejecutar');
+    };
+    const title = index => `${index + 1}. ${cases[index].title} · ${status(index)}`;
+    const overview = panel.querySelector('.evaluation-status');
+    const summary = state
+      ? `${state.results.filter(item => item?.passed).length}/${cases.length} pruebas correctas · ${state.file}${state.running ? ' · Evaluando…' : ''}`
+      : 'Elige un caso para consultar el ejemplo. Autoevalúa tu código para comparar la salida.';
+    if (overview.textContent !== summary) overview.textContent = summary;
+    let picker = panel.querySelector('select');
+    if (!picker || picker.options.length !== cases.length) {
+      picker?.parentElement.remove();
+      const label = el('label', 'evaluation-picker', 'Caso de prueba');
+      picker = select(cases.map((_, index) => [String(index), title(index)]), String(choice.index), 'Caso de prueba', value => {
+        choice.index = Number(value); renderComparison(exercise, panel);
+      });
+      label.append(picker); overview.after(label);
+    } else {
+      for (const [index, option] of Array.from(picker.options).entries()) option.textContent = title(index);
+    }
+    const index = choice.index, test = cases[index], result = state?.results[index];
+    const view = panel.querySelector('.evaluation-case');
+    if (view.test === test && view.result === result && view.status === status(index)) return;
+    [view.test, view.result, view.status] = [test, result, status(index)];
+    const inputs = el('details', 'evaluation-inputs'); inputs.open = true;
+    inputs.append(el('summary', '', 'Entradas del caso'), el('pre', '', test.inputs.map((value, i) => `${i + 1}. ${value === '' ? '(entrada vacía)' : value}`).join('\n') || '(no se solicitan datos)'));
+    view.replaceChildren(inputs);
+    if (result) view.append(el('p', 'evaluation-message', result.message || status(index)));
+    const output = typeof result?.output === 'string' ? result.output : '';
+    // Older offline runners append the function checks to the console transcript.
+    const suffix = result?.assertions?.length ? '\n' + result.assertions.join('\n') : '';
+    const actual = Number.isInteger(result?.printedLength) ? output.slice(0, result.printedLength)
+      : suffix && output.endsWith(suffix) ? output.slice(0, -suffix.length) : output;
+    const columns = el('div', 'evaluation-comparison');
+    const label = el('label', 'evaluation-highlight'), toggle = el('input');
+    toggle.type = 'checkbox'; toggle.checked = choice.highlight;
+    const available = result && (!test.checks || test.expected || actual);
+    if (available) { label.append(toggle, el('span', '', 'Marcar diferencias')); view.append(label); }
+    view.append(columns);
+    const block = (heading, content) => {
+      const section = el('section'); section.append(el('h5', '', heading), content); return section;
+    };
+    const paint = () => {
+      columns.replaceChildren();
+      const rows = available && toggle.checked ? comparisonRows(test.expected, actual, test.match) : null;
+      const showPlain = () => columns.append(
+        block('Salida esperada', el('pre', '', test.expected || (test.checks ? '(se comprueban retornos y estado)' : '(sin salida)'))),
+        block('Tu salida', el('pre', '', result ? actual || '(sin salida de consola)' : `(${status(index).toLowerCase()})`)),
+      );
+      if (!rows) {
+        if (available && toggle.checked) columns.append(el('p', 'comparison-caption', 'Salida extensa. Se muestra el texto para compararlo sin marcas.'));
+        showPlain(); return;
+      }
+      columns.append(el('p', 'comparison-caption', rows.length
+        ? 'Las marcas muestran caracteres distintos. · = espacio marcado, ⇥ = tabulador. Se omiten líneas vacías. Las líneas adicionales admitidas no se marcan.'
+        : 'Ninguna de las dos salidas contiene líneas con texto.'));
+      const grid = el('div', 'comparison-lines');
+      grid.tabIndex = 0;
+      grid.setAttribute('aria-label', 'Comparación de líneas');
+      grid.append(el('h5', '', 'Salida esperada'), el('h5', '', 'Tu salida'));
+      const makeLine = (line, parts, optional = false) => {
+        const div = el('span', 'comparison-line');
+        if (line === null) div.append(el('span', 'comparison-gap', '—'));
+        else if (optional) div.append(el('span', 'comparison-extra', line));
+        else for (const part of parts) div.append(part.changed
+          ? el('mark', '', part.text.replaceAll(' ', '·').replaceAll('\t', '⇥'))
+          : document.createTextNode(part.text));
+        return div;
+      };
+      for (const row of rows) {
+        const [a, b] = changedCharacters(row.expected ?? '', row.actual ?? '');
+        grid.append(makeLine(row.expected, a), makeLine(row.actual, b, row.optional));
+      }
+      columns.append(grid);
+    };
+    toggle.onchange = () => { choice.highlight = toggle.checked; paint(); };
+    paint();
+    if (result?.error) view.append(block('Error o contrato incumplido', el('pre', 'stderr', result.error)));
+    if (result?.assertions?.length) view.append(block('Comprobaciones completadas', el('pre', '', result.assertions.join('\n'))));
+    if (test.checks) {
+      const contract = el('details', 'evaluation-contract');
+      contract.append(el('summary', '', 'Datos y llamadas de las funciones'), el('pre', '', JSON.stringify(test.checks, null, 2)), el('p', 'muted', 'ref identifica una lista de prueba. expected es el retorno esperado y after el estado posterior. silent exige no leer ni imprimir y unchanged exige conservar los datos.'));
+      view.append(contract);
+    }
+    if (result) view.append(el('p', 'muted', 'Vuelve a evaluar después de cambiar el código.'));
   }
   function filenameForm(title, initial, commit) {
     root.querySelector('.worksheet-filename-form')?.remove();
@@ -190,16 +290,13 @@ export function createWorksheet(root, options) {
   }
   function receiveEvaluation(data) {
     const state = evaluations.get(data.exerciseId);
-    if (!state || state.batch !== data.batch || !Number.isInteger(data.index) || data.index < 0 || data.index >= 20) return;
+    if (!state || state.batch !== data.batch || !Number.isInteger(data.index) || data.index < 0 || data.index >= state.cases.length) return;
     state.results[data.index] = data.result;
-    paintEvaluation();
+    if (activity.content.exercises[exerciseIndex]?.id === data.exerciseId) paintEvaluation();
   }
-  function paintEvaluation() {
-    const previous = root.querySelector('.exercise-evaluation');
-    if (!previous) return;
-    const holder = el('div'), exercise = activity.content.exercises[exerciseIndex];
-    evaluationPanel(exercise, teacher ? project : answer.project, holder);
-    previous.replaceWith(holder.firstElementChild);
+  function paintEvaluation(exercise = activity.content.exercises?.[exerciseIndex]) {
+    const panel = root.querySelector('.preview-examples');
+    if (panel && exercise?.evaluation) renderComparison(exercise, panel);
   }
   function exercises() {
     const originals = activity.content.exercises;
@@ -224,14 +321,25 @@ export function createWorksheet(root, options) {
       const associated = exerciseFile(activity, original, exerciseIndex, work), label = el('div', 'exercise-file-association', 'Archivo asociado a este ejercicio: ');
       if (teacher) label.append(select(Object.keys(work.files).map(name => [name, name]), associated, 'Archivo asociado al ejercicio', value => { original.file = value; activeFile = value; changed(); }, readonly));
       else label.append(el('strong', '', associated), button('Abrir archivo del ejercicio', () => { activeFile = associated; render(); }, false, false));
-      guide.append(label); evaluationPanel(original, work, guide);
+      guide.append(label);
+      if (activity.instructions?.trim()) {
+        const general = el('details', 'focus-general-instructions'), body = el('div', 'activity-markdown');
+        renderMarkdown(body, activity.instructions);
+        general.append(el('summary', '', 'Instrucciones generales de la actividad'), body); guide.append(general);
+      }
     }
     const ide = el('section', 'project-ide'), explorer = el('aside', 'project-explorer'), pane = el('div', 'project-pane');
     explorer.append(el('h3', '', 'EXPLORADOR'), el('p', 'explorer-count', `${Object.keys(work.files).length} archivos en el proyecto`));
     const tabs = el('div', 'project-files');
     for (const name of Object.keys(work.files)) { const tab = button(name + (project.lockedFiles.includes(name) ? ' 🔒' : ''), () => { activeFile = name; render(); }, false, false); tab.title = name; tab.setAttribute('aria-pressed', String(name === activeFile)); tab.classList.toggle('selected', name === activeFile); tabs.append(tab); }
     explorer.append(tabs, button('Agregar archivo', () => filenameForm('Crear archivo', '', name => { if (!name) return; if (!filenameOK(name) || Object.hasOwn(work.files, name)) { notice('El nombre no es válido o ya existe.', true); return; } work.files[name] = ''; activeFile = name; changed(); }), Object.keys(work.files).length >= 600));
-    const controls = el('div', 'worksheet-toolbar'), locked = !teacher && project.lockedFiles.includes(activeFile);
+    const controls = el('div', 'worksheet-toolbar project-controls'), locked = !teacher && project.lockedFiles.includes(activeFile);
+    const evaluation = options.free ? null : evaluationPanel(original, work);
+    const runFile = () => {
+      const accepted = run([{ label: activeFile, payload: { mode: 'files', files: clone(work.files), entry: activeFile } }]);
+      if (accepted !== false) focusMode.show('console');
+      else showFocusNotice();
+    };
     let editor;
     controls.append(button('Descargar archivos', () => {
       if (root.querySelector('.worksheet-download-form')) { root.querySelector('.worksheet-download-form input').focus(); return; }
@@ -272,14 +380,39 @@ export function createWorksheet(root, options) {
     controls.append(button('Renombrar archivo', () => filenameForm('Renombrar archivo', activeFile, name => { if (!name) return; if (name === activeFile) { root.querySelector('.worksheet-filename-form')?.remove(); return; } if (!filenameOK(name) || Object.hasOwn(work.files, name)) { notice('Nombre no válido o ya existente.', true); return; } moveAssociations(work, activeFile, name); work.files[name] = work.files[activeFile]; delete work.files[activeFile]; if (work.entry === activeFile) work.entry = name; if (teacher) project.lockedFiles = project.lockedFiles.map(item => item === activeFile ? name : item); activeFile = name; changed(); }), locked));
     controls.append(button('Eliminar archivo', () => { if (!confirm(`¿Eliminar ${activeFile}?`)) return; moveAssociations(work, activeFile, Object.keys(work.files).find(name => name !== activeFile)); delete work.files[activeFile]; if (teacher) project.lockedFiles = project.lockedFiles.filter(item => item !== activeFile); if (!Object.hasOwn(work.files, work.entry)) work.entry = Object.keys(work.files)[0]; activeFile = work.entry; changed(); }, locked || Object.keys(work.files).length <= 1));
     if (teacher) controls.append(button(project.lockedFiles.includes(activeFile) ? 'Desbloquear archivo' : 'Bloquear archivo', () => { project.lockedFiles = project.lockedFiles.includes(activeFile) ? project.lockedFiles.filter(name => name !== activeFile) : [...project.lockedFiles, activeFile]; changed(); }));
-    controls.append(button('Ejecutar', () => run([{ label: activeFile, payload: { mode: 'files', files: clone(work.files), entry: activeFile } }]), false, false));
+    controls.append(button('Ejecutar', runFile, false, false));
+    if (focusMode.available) {
+      const expand = button('Pantalla completa', () => focusMode.enter(expand), false, false);
+      expand.dataset.enterEditorFocus = 'true'; controls.append(expand);
+      const focusBar = el('div', 'editor-focus-bar'), top = el('div', 'editor-focus-top'), nav = el('div', 'editor-focus-nav');
+      const exit = button('Salir', () => focusMode.exit(), false, false);
+      exit.setAttribute('aria-label', 'Salir de pantalla completa');
+      exit.dataset.exitEditorFocus = 'true';
+      const files = select(Object.keys(work.files).map(name => [name, name]), activeFile, 'Archivo abierto', value => {
+        activeFile = value; focusMode.show('editor'); render(); root.querySelector('.editor-focus-top select')?.focus();
+      });
+      const execute = button('Ejecutar', runFile, false, false);
+      execute.setAttribute('aria-label', 'Ejecutar archivo');
+      top.append(exit, files, execute);
+      const views = [['editor', 'Editor'], ...(!options.free ? [['guide', 'Indicaciones']] : []), ...(evaluation ? [['tests', 'Pruebas']] : []), ['console', 'Consola']];
+      for (const [view, label] of views) {
+        const control = button(label, () => {
+          if (view === 'guide') guide.open = true;
+          focusMode.show(view);
+        }, false, false);
+        control.dataset.editorView = view; nav.append(control);
+      }
+      const status = el('p', 'editor-focus-notice'); status.setAttribute('role', 'status');
+      focusBar.append(top, nav, status); root.prepend(focusBar);
+    }
     const filebar = el('div', 'editor-filebar'); filebar.append(el('strong', '', activeFile), el('span', '', 'Python'));
     const code = input(work.files[activeFile], `Código de ${activeFile}`, value => { work.files[activeFile] = value; }, true, locked);
     pane.append(filebar, code); ide.append(explorer, pane);
     root.append(el('p', 'editor-help', 'Ejecutar usa el archivo abierto. Ctrl+Espacio: sugerencias · Ctrl+F: buscar · Tab: sangría · Mayús+Enter: ejecutar · Ctrl+S: guardar. Esc y luego Tab permite salir del editor.'), controls, ide);
-    editor = mountCodeEditor(code, { cache: editorCache, cacheKey: activeFile, onRun: () => run([{ label: activeFile, payload: { mode: 'files', files: clone(work.files), entry: activeFile } }]), onSave: () => options.onSave?.() }); editors.push(editor);
+    if (evaluation) root.append(evaluation);
+    editor = mountCodeEditor(code, { cache: editorCache, cacheKey: activeFile, onRun: runFile, onSave: () => options.onSave?.() }); editors.push(editor);
   }
-  function render() { guideOpen = root.querySelector('.exercise-guide')?.open ?? guideOpen; editors.forEach(editor => editor.destroy()); editors = []; outputViews.clear(); root.replaceChildren(); if (activity.kind === 'notebook') notebook(); else exercises(); syncKernelControls(); }
+  function render() { guideOpen = root.querySelector('.exercise-guide')?.open ?? guideOpen; editors.forEach(editor => editor.destroy()); editors = []; outputViews.clear(); root.replaceChildren(); if (activity.kind === 'notebook') notebook(); else exercises(); focusMode.apply(); syncKernelControls(); }
   render();
-  return { render, receiveOutput, receiveEvaluation, setExecutionState(text, busy) { const finished = kernelBusy && !busy; kernelBusy = busy; if (finished) { evaluations.forEach(state => { state.running = false; }); if (evaluations.size) paintEvaluation(); } root.querySelectorAll('[data-evaluation-run]').forEach(control => { control.disabled = busy; }); const label = root.querySelector('.notebook-kernel-state'); if (label) label.textContent = text; syncKernelControls(); }, syncControls() { previews.forEach(state => state.paint?.()); root.querySelectorAll('[data-protected-disabled="true"]').forEach(el => { el.disabled = true; }); syncKernelControls(); }, setReadonly(value) { readonly = value; render(); }, destroy() { previews.forEach(state => { state.generation = (state.generation || 0) + 1; state.paint = null; }); editors.forEach(editor => editor.destroy()); editors = []; outputs.clear(); outputViews.clear(); root.replaceChildren(); } };
+  return { render, receiveOutput, receiveEvaluation, setExecutionState(text, busy) { const finished = kernelBusy && !busy; kernelBusy = busy; if (finished) { evaluations.forEach(state => { state.running = false; }); if (evaluations.size) paintEvaluation(); } root.querySelectorAll('[data-evaluation-run]').forEach(control => { control.disabled = busy; }); const label = root.querySelector('.notebook-kernel-state'); if (label) label.textContent = text; syncKernelControls(); }, syncControls() { previews.forEach(state => state.paint?.()); root.querySelectorAll('[data-protected-disabled="true"]').forEach(el => { el.disabled = true; }); syncKernelControls(); }, setReadonly(value) { readonly = value; render(); }, destroy() { focusMode.exit(false); previews.forEach(state => { state.generation = (state.generation || 0) + 1; state.paint = null; }); editors.forEach(editor => editor.destroy()); editors = []; outputs.clear(); outputViews.clear(); root.replaceChildren(); } };
 }

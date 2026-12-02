@@ -12,6 +12,8 @@ test('PostgreSQL real: aprovisionamiento atómico y RLS por profesor y alumno', 
       create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
       grant usage on schema auth, public to authenticated, service_role; grant execute on function auth.uid() to authenticated;`);
     await db.exec(await readFile(new URL('../supabase/migrations/202610170001_accounts.sql', import.meta.url), 'utf8'));
+    await db.exec('alter table auth.users add column encrypted_password text');
+    await db.exec(await readFile(new URL('../supabase/migrations/202612020001_persistent_sessions.sql', import.meta.url), 'utf8'));
     async function user(id, metadata, userMetadata = {}) { await db.query('insert into auth.users values ($1, $2, $3)', [id, JSON.stringify(metadata), JSON.stringify(userMetadata)]); }
     await user(ids.teacher, { aula_role: 'teacher', aula_name: 'Docente' });
     // Auth inserta primero y actualiza app_metadata después, en la misma transacción.
@@ -32,6 +34,12 @@ test('PostgreSQL real: aprovisionamiento atómico y RLS por profesor y alumno', 
     await db.query('insert into aula_memberships(group_id,student_id) values ($1,$2)', [group, ids.student]);
     await assert.rejects(db.query('insert into aula_memberships(group_id,student_id) values ($1,$2)', [foreignGroup, ids.student]));
     async function asUser(id, query) { await db.query("select set_config('request.jwt.claim.sub', $1, false)", [id]); await db.exec('set role authenticated'); try { return (await db.query(query)).rows; } finally { await db.exec('reset role'); } }
+    await db.exec('set role service_role');
+    await db.query("insert into aula_sessions(token_hash,user_id,email,expires_at) values (repeat('a',64),$1,'user@example.com',now()+interval '30 days')", [ids.student]);
+    await db.exec('reset role');
+    await assert.rejects(asUser(ids.student, 'select * from aula_sessions'), /permission denied/);
+    await db.query("update auth.users set encrypted_password = 'changed-in-auth' where id = $1", [ids.student]);
+    assert.equal((await db.query('select count(*)::int as total from aula_sessions')).rows[0].total, 0);
     assert.equal((await asUser(ids.student, 'select * from aula_groups')).length, 0);
     assert.equal((await asUser(ids.student, 'select * from aula_profiles')).length, 1);
     await assert.rejects(asUser(ids.student, "update aula_profiles set role = 'teacher'"));

@@ -40,10 +40,52 @@ test('autoevaluar usa el archivo asociado, conserva fuentes y presenta resultado
  try{
  worksheet=createWorksheet(root,{activity,answer,role:'student',run:jobs=>{items=jobs;return true;}});
  press(root,'apoyo.py');press(root,'Autoevaluar ejercicio');assert.equal(items[0].payload.entry,'uno.py');assert.deepEqual(items[0].payload.files,before.project.files);
- assert.deepEqual(answer,before);assert.match(root.querySelector('.solution-preview').textContent,/42/);assert.doesNotMatch(root.querySelector('.solution-preview').textContent,/x=1/);
+ assert.deepEqual(answer,before);assert.match(root.querySelector('.preview-examples').textContent,/42/);assert.doesNotMatch(root.querySelector('.preview-examples').textContent,/x=1/);
  worksheet.receiveEvaluation({...items[0].evaluation,result:{passed:false,output:'41',message:'Revisar'}});assert.match(root.querySelector('.evaluation-status').textContent,/0\/1/);
  worksheet.receiveEvaluation({...items[0].evaluation,result:{passed:true,output:'42',message:'Correcto'}});assert.match(root.querySelector('.evaluation-status').textContent,/1\/1/);
  }finally{worksheet?.destroy();dom.window.close();}
+});
+
+test('los resultados conservan el caso seleccionado y marcan caracteres sin cambiar el veredicto', () => {
+ const dom=new JSDOM('<div id="root"></div>');Object.assign(globalThis,{window:dom.window,document:dom.window.document});
+ const activity=template(), config=activity.content.exercises[0].evaluation;
+ config.cases.push({title:'Dos líneas',inputs:[''],expected:'Total:  $7\nCategoría',match:'lines',absent:[]});
+ const root=document.querySelector('#root');let items,worksheet;
+ try {
+  worksheet=createWorksheet(root,{activity,answer:initialAnswer(activity),role:'student',run:jobs=>{items=jobs;return true;}});
+  change(root,'Caso de prueba','1');press(root,'Autoevaluar ejercicio');
+  const picker=root.querySelector('[aria-label="Caso de prueba"]');
+  const receive=(index,result)=>worksheet.receiveEvaluation({...items[index].evaluation,result});
+  receive(1,{passed:false,output:'Menú\nTotal: $7\nCategoria',message:'No coincide'});
+  const highlight=root.querySelector('.evaluation-highlight input');highlight.click();
+  assert.deepEqual([...root.querySelectorAll('mark')].map(mark=>mark.textContent).sort(),['i','í','·'].sort());
+  assert.equal(root.querySelector('.comparison-extra').textContent,'Menú');
+  assert.match(root.querySelector('.evaluation-inputs').textContent,/entrada vacía/);
+  receive(0,{passed:true,output:'42',message:'Correcto'});
+  assert.equal(root.querySelector('[aria-label="Caso de prueba"]'),picker);
+  assert.equal(picker.value,'1');assert.equal(root.querySelector('.evaluation-highlight input'),highlight);
+  assert.match(root.querySelector('.evaluation-status').textContent,/1\/2/);
+ } finally {worksheet?.destroy();dom.window.close();}
+});
+
+test('modo de pantalla completa mantiene el editor al alternar paneles y restaura la página al salir', () => {
+ const dom=new JSDOM('<header></header><section id="activity-workspace"><h2 id="work-title">Práctica</h2><div id="root"></div><section id="execution-area"><iframe></iframe></section></section>');
+ Object.assign(globalThis,{window:dom.window,document:dom.window.document});
+ const root=document.querySelector('#root'), workspace=root.parentElement, iframe=workspace.querySelector('iframe'), activity=template();let worksheet,items;
+ try {
+  worksheet=createWorksheet(root,{activity,answer:initialAnswer(activity),role:'student',run:jobs=>{items=jobs;return true;}});
+  const code=root.querySelector('[aria-label="Código de uno.py"]');
+  press(root,'Pantalla completa');assert.equal(workspace.dataset.focusView,'editor');
+  assert.equal(document.querySelector('header').hasAttribute('inert'),true);
+  press(root,'Indicaciones');assert.equal(workspace.dataset.focusView,'guide');
+  press(root,'Pruebas');assert.equal(workspace.dataset.focusView,'tests');
+  press(root,'Editor');assert.equal(root.querySelector('[aria-label="Código de uno.py"]'),code);
+  change(root,'Archivo abierto','apoyo.py');root.querySelector('[aria-label="Ejecutar archivo"]').click();
+  assert.equal(items[0].payload.entry,'apoyo.py');assert.equal(workspace.dataset.focusView,'console');assert.equal(workspace.querySelector('iframe'),iframe);
+  root.querySelector('[aria-label="Salir de pantalla completa"]').click();assert.equal(workspace.dataset.focusView,undefined);
+  assert.equal(document.querySelector('header').hasAttribute('inert'),false);
+  assert.equal(document.activeElement.textContent,'Pantalla completa');
+ } finally {worksheet?.destroy();dom.window.close();}
 });
 
 test('profesor configura pruebas, asociaciones y renombrado sin perder metadatos al normalizar',()=>{

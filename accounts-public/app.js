@@ -142,7 +142,7 @@ async function renderSession() {
   pwa?.render();
   void pwa?.resume(true);
 }
-$('#login-form').onsubmit = event => { event.preventDefault(); perform(async () => { const result = await api('login', { login: $('#login').value, password: $('#password').value }); $('#password').value = ''; profile = result.profile; await renderSession(); }); };
+$('#login-form').onsubmit = event => { event.preventDefault(); perform(async () => { const result = await api('login', { login: $('#login').value, password: $('#password').value, remember: $('#remember-login').checked }); $('#password').value = ''; $('#remember-login').checked = false; profile = result.profile; await renderSession(); }); };
 $('#password-form').onsubmit = event => { event.preventDefault(); perform(async () => {
   if ($('#new-password').value !== $('#repeat-password').value) throw new Error('Las nuevas contraseñas no coinciden.');
   await api('password', { currentPassword: $('#current-password').value, password: $('#new-password').value }); $('#password-form').reset(); profile = (await api('me')).profile; await renderSession(); message('Contraseña actualizada. Tu cuenta ya está lista.');

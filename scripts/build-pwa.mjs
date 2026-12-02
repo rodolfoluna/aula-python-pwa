@@ -5,6 +5,7 @@ export const shellAssets = ['/', '/styles.css', '/activities.css', '/app.js', '/
 shellAssets.push('/navigation.js', '/theme.js', '/code-editor.js', '/vendor/code-editor.js');
 shellAssets.push('/interactive-preview.js', '/preview-wasm.js', '/preview-runtime.js', '/simulators/classroom-v2.wasm');
 shellAssets.push('/project-downloads.js', '/windows-runtime.js');
+shellAssets.push('/output-comparison.js', '/editor-focus-mode.js');
 const root = new URL('../accounts-public/', import.meta.url);
 function crc(bytes) { let value = 0xffffffff; for (const byte of bytes) { value ^= byte; for (let i = 0; i < 8; i++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0); } return (value ^ 0xffffffff) >>> 0; }
 function chunk(type, data) { const tag = Buffer.from(type), length = Buffer.alloc(4), sum = Buffer.alloc(4); length.writeUInt32BE(data.length); sum.writeUInt32BE(crc(Buffer.concat([tag, data]))); return Buffer.concat([length, tag, data, sum]); }

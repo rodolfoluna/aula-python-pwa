@@ -3,12 +3,20 @@ import { randomUUID, randomBytes, scryptSync, timingSafeEqual, createHash } from
 import { applyAnswerPatch } from '../../dist/answer-patch.js';
 const copy = value => value && structuredClone(value);
 export function memoryAccountStore() {
-  const profiles = new Map(), identities = new Map(), groups = new Map(), memberships = new Map(), membershipVersions = new Map();
+  const profiles = new Map(), identities = new Map(), groups = new Map(), memberships = new Map(), membershipVersions = new Map(), sessions = new Map();
   const activities = new Map(), assignments = new Map(), submissions = new Map(), reviews = new Map(), deadlines = new Map();
   function passwordRecord(password) { const salt = randomBytes(16); return { salt, digest: scryptSync(password, salt, 32) }; }
   return {
     async login(email, password) { const account = identities.get(email); if (!account || !timingSafeEqual(account.digest, scryptSync(password, account.salt, 32))) throw new Error('Invalid credentials'); return account.id; },
     async profile(id) { return copy(profiles.get(id)); },
+    async createSession(session) { sessions.set(session.token_hash, copy(session)); },
+    async getSession(key, now) {
+      const session = sessions.get(key);
+      if (session && session.expires_at > now) return copy({ email: session.email, remembered: session.remembered, profile: profiles.get(session.user_id) });
+    },
+    async deleteSession(key) { sessions.delete(key); },
+    async revokeSessions(id) { for (const [key, session] of sessions) if (session.user_id === id) sessions.delete(key); },
+    async pruneSessions(now) { for (const [key, session] of sessions) if (session.expires_at <= now) sessions.delete(key); },
     async findStudent(control) { return copy([...profiles.values()].find(profile => profile.control === control)); },
     async listStudents(teacherId) { return [...profiles.values()].filter(profile => profile.teacher_id === teacherId).map(copy); },
     async listGroups(teacherId) { return [...groups.values()].filter(group => group.teacher_id === teacherId).map(copy); },

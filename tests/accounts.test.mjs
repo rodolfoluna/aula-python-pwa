@@ -63,3 +63,34 @@ test('API: cambio obligatorio, permisos, sesiones revocadas y separación del ej
     assert.equal((await request('login', { login: '0001', password: 'no' })).status, 401);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
+
+test('una sesión recordada sobrevive al reinicio y cerrar sesión revoca su cookie', async () => {
+  const store = memoryAccountStore();
+  const user = await store.createUser({ email: 'personal@example.com', password: 'ClaveSoloParaPruebas', role: 'teacher', name: 'Docente' });
+  let server, base;
+  async function start() {
+    server = createAccountsServer({ store });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${server.address().port}`;
+  }
+  async function request(path, { cookie, body } = {}) {
+    return fetch(base + '/api/' + path, { method: body ? 'POST' : 'GET',
+      headers: { Origin: base, ...(cookie ? { Cookie: cookie } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body && JSON.stringify(body),
+    });
+  }
+  try {
+    await start();
+    const credentials = { login: 'personal@example.com', password: 'ClaveSoloParaPruebas' };
+    const short = await request('login', { body: credentials });
+    assert.match(short.headers.get('set-cookie'), /Max-Age=28800/);
+    const long = await request('login', { body: { ...credentials, remember: true } });
+    const header = long.headers.get('set-cookie'), cookie = header.split(';')[0];
+    assert.match(header, /Max-Age=2592000/);
+    await new Promise(resolve => server.close(resolve)); await start();
+    assert.equal((await (await request('me', { cookie })).json()).profile.id, user.id);
+    assert.match((await request('logout', { cookie, body: {} })).headers.get('set-cookie'), /Max-Age=0/);
+    assert.equal((await request('me', { cookie })).status, 401);
+    assert.equal((await request('logout', { cookie, body: {} })).status, 200);
+  } finally { if (server?.listening) await new Promise(resolve => server.close(resolve)); }
+});

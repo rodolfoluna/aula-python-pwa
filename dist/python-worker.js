@@ -148,7 +148,7 @@ function checkEvaluation(test, result) {
   const forbidden = (test.absent || []).find(value => result.output.toLocaleLowerCase().includes(value.toLocaleLowerCase()));
   if (test.checks && result.assertions?.length !== test.checks.calls.length && !result.error) result.error = 'No se completaron todas las llamadas del contrato.';
   const passed = !result.error && result.consumed === test.inputs.length && matches && !forbidden;
-  return { ...result, output: (result.output + (result.assertions?.length ? '\n' + result.assertions.join('\n') : '')).slice(0, 20000), passed, message: result.error ? 'El programa terminó con un error o incumplió el contrato de una función.' : result.consumed !== test.inputs.length ? `Se usaron ${result.consumed} de ${test.inputs.length} entradas previstas.` : forbidden ? `No debe aparecer: ${forbidden}` : !matches ? 'La salida no coincide con las líneas esperadas. Compara con la vista previa.' : test.checks ? 'Funciones, retornos y estado correctos para este caso.' : 'Entradas y salida correctas.' };
+  return { ...result, printedLength: Math.min(20000, result.output.length), output: (result.output + (result.assertions?.length ? '\n' + result.assertions.join('\n') : '')).slice(0, 20000), passed, message: result.error ? 'El programa terminó con un error o incumplió el contrato de una función.' : result.consumed !== test.inputs.length ? `Se usaron ${result.consumed} de ${test.inputs.length} entradas previstas.` : forbidden ? `No debe aparecer: ${forbidden}` : !matches ? 'La salida no coincide con las líneas esperadas. Compara ambas salidas.' : test.checks ? 'Funciones, retornos y estado correctos para este caso.' : 'Entradas y salida correctas.' };
 }
 
 async function execute(data) {
