@@ -100,3 +100,35 @@ test('abrir como alumno no relee su perfil y revisar/cerrar no descargan código
   await createActivitiesService(store).close(teacher, { assignmentId: assignment.id, closed: true });
   assert.equal(snapshots, 0); assert.equal((await store.assignmentMeta(assignment.id)).closed, true);
 });
+
+test('reabrir una actividad recoge la corrección de un caso sin cambiar el avance', async () => {
+  const store = memoryAccountStore();
+  const teacher = await store.createUser({ email: 'refresh@example.com', password: 'PruebaTemporal123', role: 'teacher', name: 'Docente' });
+  const student = await store.createUser({ email: 'refresh-student@example.com', password: 'PruebaTemporal123', role: 'student', teacherId: teacher.id, control: '011', name: 'Ana' });
+  const pupil = await store.updateProfile(student.id, { must_change_password: false });
+  const group = await store.createGroup(teacher.id, 'A'); await store.setMembership(group.id, pupil.id, true);
+  const service = createActivitiesService(store);
+  const draft = newActivity('files');
+  draft.content.project = { entry: 'main.py', files: { 'main.py': '# Inicio' }, lockedFiles: [] };
+  draft.content.exercises[0].file = 'main.py';
+  const example = { title: 'Validar modalidad', inputs: ['', '2'], expected: 'Modalidad no válida', match: 'exact' };
+  draft.content.exercises[0].evaluation = { cases: [example] };
+  const activity = await service.saveActivity(teacher, draft);
+  const [assignment] = await service.assign(teacher, { activityId: activity.id, version: 1, groupIds: [group.id] });
+  const first = await service.open(pupil, assignment.id);
+  assert.deepEqual(first.assignment.snapshot.content.exercises[0].evaluation.cases[0].inputs, ['', '2']);
+  first.answer.project.files[first.answer.project.entry] = 'print("Mi avance")';
+  await service.saveAnswer(pupil, { assignmentId: assignment.id, revision: 0, answer: first.answer, submit: false });
+  const stored = await store.submission(assignment.id, pupil.id);
+  const load = store.assignment.bind(store);
+  store.assignment = async id => {
+    const record = await load(id);
+    record.snapshot.content.exercises[0].evaluation.cases[0].inputs[0] = '3';
+    return record;
+  };
+  const reopened = await service.open(pupil, assignment.id);
+  assert.deepEqual(reopened.assignment.snapshot.content.exercises[0].evaluation.cases[0].inputs, ['3', '2']);
+  assert.deepEqual(reopened.answer, stored.answer);
+  assert.equal(reopened.revision, stored.revision);
+  assert.deepEqual(await store.submission(assignment.id, pupil.id), stored);
+});

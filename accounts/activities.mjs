@@ -6,12 +6,13 @@ export function createActivitiesService(store, clock = () => Date.now()) {
   const templates = new BoundedCache({ bytes: 4194304, clock }), answers = new BoundedCache({ bytes: 33554432, clock });
   const denied = () => new AccountError(404, 'Actividad no encontrada o sin acceso.');
   async function owned(profile, id) { const activity = await store.activity(id); if (!activity || activity.teacher_id !== profile.id || profile.role !== 'teacher') throw denied(); return activity; }
-  async function assigned(profile, id, withSnapshot = true) {
-    const assignment = await store.assignmentMeta(id); if (!assignment) throw denied();
+  async function assigned(profile, id, snapshotMode = 'cached') {
+    const assignment = await (snapshotMode === 'fresh' ? store.assignment(id) : store.assignmentMeta(id)); if (!assignment) throw denied();
     if (profile.role === 'teacher') { if (assignment.teacher_id !== profile.id) throw denied(); }
     else { const membership = await store.membership(assignment.group_id, profile.id); if (!membership) throw denied(); assignment.work_version = membership.work_version || null; }
     if (profile.role === 'student') assignment.individual_due_at = await store.studentDeadline(id, profile.id);
-    if (withSnapshot) {
+    if (snapshotMode === 'fresh') templates.set(id, assignment.snapshot);
+    else if (snapshotMode === 'cached') {
       let snapshot = templates.get(id);
       if (!snapshot) { snapshot = (await store.assignment(id))?.snapshot; if (!snapshot) throw denied(); templates.set(id, snapshot); }
       assignment.snapshot = snapshot;
@@ -49,7 +50,7 @@ export function createActivitiesService(store, clock = () => Date.now()) {
       return store.createAssignments(data.groupIds.map(groupId => ({ activity_id: activity.id, teacher_id: profile.id, group_id: groupId, activity_version: activity.version, snapshot, due_at: dueAt })));
     },
     async open(profile, id, studentId) {
-      const assignment = await assigned(profile, id);
+      const assignment = await assigned(profile, id, 'fresh');
       if (profile.role === 'teacher' && !studentId) throw new AccountError(400, 'Selecciona un alumno para revisar.');
       const target = profile.role === 'student' ? profile.id : studentId;
       if (profile.role === 'teacher') assignment.individual_due_at = await store.studentDeadline(id, target);
@@ -92,7 +93,7 @@ export function createActivitiesService(store, clock = () => Date.now()) {
     },
     async review(profile, data) {
       if (profile.role !== 'teacher') throw new AccountError(403, 'Solo el profesor puede revisar entregas.');
-      const assignment = await assigned(profile, data.assignmentId, false);
+      const assignment = await assigned(profile, data.assignmentId, 'metadata');
       const student = await store.profile(data.studentId);
       if (!student || student.role !== 'student' || student.teacher_id !== profile.id) throw denied();
       if (!['review', 'return'].includes(data.action) || !Number.isInteger(data.revision) || data.revision < 1 ||
@@ -111,7 +112,7 @@ export function createActivitiesService(store, clock = () => Date.now()) {
       return store.reviewAnswer(assignment.id, student.id, profile.id, data.revision, data.action, data.grade, data.feedback.trim(), deadline);
     },
     async reviewHistory(profile, data) {
-      const assignment = await assigned(profile, data.assignmentId);
+      const assignment = await assigned(profile, data.assignmentId, 'fresh');
       const target = profile.role === 'student' ? profile.id : data.studentId;
       const student = await store.profile(target);
       if (!student || student.teacher_id !== assignment.teacher_id || student.role !== 'student') throw denied();
@@ -121,13 +122,13 @@ export function createActivitiesService(store, clock = () => Date.now()) {
     },
     async deleteAssignment(profile, data) {
       if (profile.role !== 'teacher') throw new AccountError(403, 'Solo el profesor puede eliminar asignaciones.');
-      const assignment = await assigned(profile, data.assignmentId, false);
+      const assignment = await assigned(profile, data.assignmentId, 'metadata');
       await store.deleteAssignment(assignment.id, profile.id); templates.delete(assignment.id);
       return { deleted: true };
     },
     async setDeadline(profile, data) {
       if (profile.role !== 'teacher') throw new AccountError(403, 'Solo el profesor puede cambiar la fecha límite.');
-      const assignment = await assigned(profile, data.assignmentId, false);
+      const assignment = await assigned(profile, data.assignmentId, 'metadata');
       if (typeof data.dueAt !== 'string' || !Number.isFinite(Date.parse(data.dueAt))) throw new AccountError(400, 'Selecciona una fecha y hora válidas.');
       const updated = await store.setAssignmentDeadline(assignment.id, profile.id, assignment.due_at, new Date(data.dueAt).toISOString());
       if (!updated) throw new AccountError(409, 'La fecha límite cambió en otra sesión. Actualiza la lista antes de intentarlo de nuevo.');
@@ -135,13 +136,13 @@ export function createActivitiesService(store, clock = () => Date.now()) {
     },
     async setStudentDeadline(profile, data) {
       if (profile.role !== 'teacher') throw new AccountError(403, 'Solo el profesor puede cambiar el plazo individual.');
-      const assignment = await assigned(profile, data.assignmentId, false), student = await store.profile(data.studentId);
+      const assignment = await assigned(profile, data.assignmentId, 'metadata'), student = await store.profile(data.studentId);
       if (!student || student.role !== 'student' || student.teacher_id !== profile.id || !student.active || !await store.isMember(assignment.group_id, student.id)) throw denied();
       if (assignment.closed) throw new AccountError(409, 'Reabre la actividad antes de cambiar el plazo individual.');
       if ((await store.submissionState(assignment.id, student.id))?.submitted_at) throw new AccountError(409, 'La respuesta ya fue entregada. Usa Devolver para correcciones para habilitar otra entrega.');
       if (data.dueAt !== null && (typeof data.dueAt !== 'string' || !Number.isFinite(Date.parse(data.dueAt)) || Date.parse(data.dueAt) <= clock())) throw new AccountError(400, 'Selecciona una fecha y hora futuras para este alumno.');
       return store.setStudentDeadline(assignment.id, student.id, profile.id, data.dueAt === null ? null : new Date(data.dueAt).toISOString());
     },
-    async close(profile, data) { const assignment = await assigned(profile, data.assignmentId, false); if (profile.role !== 'teacher' || typeof data.closed !== 'boolean') throw new AccountError(403, 'Solo el profesor puede cerrar actividades.'); return store.setAssignmentClosed(assignment.id, data.closed); },
+    async close(profile, data) { const assignment = await assigned(profile, data.assignmentId, 'metadata'); if (profile.role !== 'teacher' || typeof data.closed !== 'boolean') throw new AccountError(403, 'Solo el profesor puede cerrar actividades.'); return store.setAssignmentClosed(assignment.id, data.closed); },
   };
 }
