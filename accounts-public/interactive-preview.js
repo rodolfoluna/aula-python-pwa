@@ -2,6 +2,7 @@
 const topic45Labels=['Informar','Identificar solicitud','Decidir','Repetir con validación','Registrar en listas','Función sin parámetros','Parámetros y retorno','Valores predeterminados','Funciones de captura','Laboratorio de registro','Laboratorio de consultas','Menú completo'];
 export const previewChoices = [
  ['','Solo ejemplos de prueba'],
+ ...['Presupuesto de combustible','Venta de boletos de cine','Registro de ventas de una cafetería','Renta de bicicletas'].map((label,index)=>['recuperacion-fdp26-'+(index+2),'RecuperaciónFdP26 · '+label]),
  ...['laundry','tool-loans'].flatMap(domain=>topic45Labels.map((label,index)=>[`${domain}-${index+1}`,`${domain==='laundry'?'Lavandería':'Herramientas'} · ${index+1}. ${label}`])),
  ...['Guía de categorías','Ficha de gasto','Comparar compra y presupuesto','Validar presupuesto e importe','Acumular gastos del día','Consultar historial','Analizar gastos','Menú de control de gastos'].map((label,index)=>[`family-budget-${index+1}`,`Tema 3 · ${index+1}. ${label}`])
 ];

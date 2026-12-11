@@ -1,9 +1,10 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
+import { previewRuntime } from '../accounts-public/preview-runtime.js';
 export const shellAssets = ['/', '/styles.css', '/activities.css', '/app.js', '/activities.js', '/worksheet.js', '/draft-sync.js', '/sync-policy.js', '/csv.js', '/offline-store.js', '/pwa.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/dist/activity-model.js', '/dist/answer-patch.js', '/dist/notebook.js', '/dist/markdown.js', '/dist/vendor/marked.js'];
 shellAssets.push('/navigation.js', '/theme.js', '/code-editor.js', '/vendor/code-editor.js');
-shellAssets.push('/interactive-preview.js', '/preview-wasm.js', '/preview-runtime.js', '/simulators/classroom-v2.wasm');
+shellAssets.push('/interactive-preview.js', '/preview-wasm.js', '/preview-runtime.js', previewRuntime.path);
 shellAssets.push('/project-downloads.js', '/windows-runtime.js');
 shellAssets.push('/output-comparison.js', '/editor-focus-mode.js');
 const root = new URL('../accounts-public/', import.meta.url);

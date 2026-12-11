@@ -42,9 +42,18 @@ function functionChecks(value) {
   });
   return { fixtures, calls };
 }
+export function previewProgramId(program) {
+  if (typeof program !== 'string') return 0;
+  const match = /^(?:family-budget-([1-8])|laundry-([1-9]|1[0-2])|tool-loans-([1-9]|1[0-2])|recuperacion-fdp26-([2-5]))$/.exec(program);
+  if (!match) return 0;
+  if (match[1]) return Number(match[1]);
+  if (match[2]) return 100 + Number(match[2]);
+  if (match[3]) return 200 + Number(match[3]);
+  return 300 + Number(match[4]);
+}
 export function normalizeEvaluation(value) {
   if (!record(value) || !Array.isArray(value.cases) || !value.cases.length || value.cases.length > 20) throw new Error('La autoevaluación necesita entre 1 y 20 casos.');
-  if (value.previewProgram !== undefined && !/^(family-budget-[1-8]|(?:laundry|tool-loans)-(?:[1-9]|1[0-2]))$/.test(value.previewProgram)) throw new Error('Simulación interactiva inválida.');
+  if (value.previewProgram !== undefined && !previewProgramId(value.previewProgram)) throw new Error('Simulación interactiva inválida.');
   return { cases: value.cases.map(item => {
     if (!record(item) || !Array.isArray(item.inputs) || item.inputs.length > 300 || !['exact', 'lines'].includes(item.match)) throw new Error('Caso de prueba inválido.');
     return { title: text(item.title, 160, 'El nombre del caso', false), inputs: item.inputs.map(value => text(value, 1000, 'La entrada')), expected: text(item.expected, 20000, 'La salida esperada', !item.checks ? false : true), match: item.match, ...(item.checks ? { checks: functionChecks(item.checks) } : {}),

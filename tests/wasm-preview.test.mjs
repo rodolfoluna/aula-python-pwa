@@ -24,6 +24,41 @@ test('sesiones WASM aisladas, reinicio, secuencia idempotente y límites sin cam
  const client=createLocalPreviewClient({load}),project={files:{'main.py':'# avance del alumno'},entry:'main.py'},before=structuredClone(project);const a=await client.request('start',{program:'family-budget-2'}),b=await client.request('start',{program:'family-budget-2'});const input={token:a.token,sequence:1,value:'Ana'};const reply=await client.request('input',input);assert.deepEqual(await client.request('input',input),reply);await assert.rejects(client.request('input',{...input,value:'Otro'}),/cambió/);const other=await client.request('input',{token:b.token,sequence:1,value:'Luis'});assert.equal(other.sequence,1);assert.equal(reply.sequence,1);assert.deepEqual(project,before);await assert.rejects(client.request('input',{token:a.token,sequence:2,value:'x'.repeat(1001)}),/inválida/);client.clear();await assert.rejects(client.request('input',{token:a.token,sequence:2,value:'Pan'}),/nueva/);
 });
 function memoryCaches(){const pools=new Map();return{open:async name=>{if(!pools.has(name))pools.set(name,new Map());const data=pools.get(name);return{match:async key=>data.get(key)?.clone(),put:async(key,value)=>data.set(key,value.clone()),delete:async key=>data.delete(key)};},pools};}
+test('RecuperaciónFdP26 acepta datos propios y mantiene el estado entre preguntas', async () => {
+ const client = createLocalPreviewClient({load});
+ async function simulate(theme, inputs) {
+  let current = await client.request('start', {program: 'recuperacion-fdp26-' + theme});
+  const transcript = [current];
+  for (const value of inputs) {
+   assert.equal(current.done, false);
+   current = await client.request('input', {token: current.token, sequence: current.sequence + 1, value});
+   transcript.push(current);
+  }
+  assert.equal(current.done, true);
+  assert.equal(current.prompt, null);
+  return transcript;
+ }
+ const fuel = await simulate(2, ['Mérida 🐍', '0', '48', '12', '2', '50']);
+ assert.match(fuel[2].prompt, /entero positivo/);
+ assert.equal(fuel.at(-1).output, 'Destino: Mérida 🐍\nLitros necesarios: 4.00 L\nCosto estimado: $96.00\nDiferencia de combustible: -2.00 L\nDiferencia de presupuesto: $-46.00\n');
+
+ const movies = await simulate(3, ['4', '1', '0', '4', '2', '3', '3', '1', '2', '2', '1']);
+ assert.match(movies[1].prompt, /Tipo no válido/);
+ assert.match(movies[3].prompt, /cantidad de boletos válida/);
+ assert.equal(movies[5].output, 'Subtotal: $180.00\nDescuento: $18.00\nCargo: $5.00\nTotal: $167.00\n');
+ assert.match(movies.at(-1).output, /Boletos vendidos: 9\nClientes con descuento: 1\nImporte recaudado: \$457\.00\n$/);
+
+ const cafe = await simulate(4, ['Pan', '0']);
+ assert.equal(cafe[1].output, 'Cantidad actual de Pan: 9 unidades\n');
+ assert.equal(cafe.at(-1).output, 'Café: 12 unidades\nTé: 5 unidades\nPan: 0 unidades\nTotal actualizado: 17 unidades\n');
+ const restarted = await simulate(4, ['Cafe']);
+ assert.match(restarted[0].output, /Pan: 9 unidades/);
+ assert.equal(restarted[1].output, 'Producto no encontrado\n');
+
+ const bikes = await simulate(5, ['Ángela', '2', '0.125', 'Sofía', '1', '1.25']);
+ assert.equal(bikes[3].output, 'Cliente: Ángela\nHoras: 0.12 h\nTarifa: $45.00 por hora\nTotal: $5.62\n');
+ assert.equal(bikes[6].output, 'Cliente: Sofía\nHoras: 1.25 h\nTarifa: $30.00 por hora\nTotal: $37.50\n');
+});
 test('preparación verifica integridad y arranca una instancia nueva desde caché con toda la red bloqueada',async()=>{
  const missing=createPreviewRuntimeLoader({cacheStorage:memoryCaches(),fetcher:async()=>{throw new TypeError('Failed to fetch');}});await assert.rejects(missing(),/pulsa «Preparar sin conexión»/);
  const cacheStorage=memoryCaches();let requests=0;const first=createPreviewRuntimeLoader({cacheStorage,fetcher:async url=>{requests++;assert.equal(url,previewRuntime.path);return new Response(bytes);}});await Promise.all([first(),first()]);assert.equal(requests,1);

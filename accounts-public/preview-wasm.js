@@ -1,4 +1,5 @@
 import {previewRuntime} from './preview-runtime.js';
+import {previewProgramId} from '../dist/activity-model.js';
 
 // This loader knows the console ABI only. All reference behavior is in WebAssembly.
 export function createPreviewRuntimeLoader({fetcher=(...args)=>fetch(...args),cacheStorage=globalThis.caches}={}) {
@@ -29,11 +30,12 @@ export function createLocalPreviewClient({load=ensurePreviewRuntime}={}) {
   clear(){generation++;sessions.clear();},
   async request(action,data){
    if(action==='start'){
-    if(typeof data.program!=='string'||!/^(family-budget-[1-8]|(?:laundry|tool-loans)-(?:[1-9]|1[0-2]))$/.test(data.program))throw new Error('Este ejercicio no tiene una simulación WebAssembly configurada.');
+    const id=previewProgramId(data.program);
+    if(!id)throw new Error('Este ejercicio no tiene una simulación WebAssembly configurada.');
     const current=generation,module=await load();if(current!==generation)throw new Error('La actividad cambió. Inicia otra demostración.');
     const instance=await WebAssembly.instantiate(module,{env:{abort(){throw new Error('La demostración alcanzó su límite de memoria. Puedes reiniciarla.');}}});
     if(current!==generation)throw new Error('La actividad cambió. Inicia otra demostración.');
-    const wasm=instance.exports;const id=Number(data.program.split('-').at(-1));wasm.init(data.program.startsWith('laundry-')?100+id:data.program.startsWith('tool-loans-')?200+id:id);
+    const wasm=instance.exports;wasm.init(id);
     const token=crypto.randomUUID(),result={token,sequence:0,...read(wasm)};
     if(sessions.size>=8)sessions.delete(sessions.keys().next().value);
     sessions.set(token,{wasm,sequence:0,result,steps:0,bytes:result.output.length});return result;
